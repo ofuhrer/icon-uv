@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "icon-uv"
-version = "0.3.0"
+version = "0.3.1"
 description = "UV Index forecasts from ICON weather and CAMS atmospheric composition"
 readme = "README.md"
 authors = [{name = "Oliver Fuhrer and contributors"}]
@@ -34,6 +34,7 @@ dependencies = [
 
 [project.optional-dependencies]
 cams = ["cdsapi>=0.7"]
+fast = ["numba>=0.61"]
 
 [project.urls]
 Homepage = "https://github.com/ofuhrer/icon-uv"

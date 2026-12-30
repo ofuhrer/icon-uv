@@ -10,6 +10,13 @@ import json
 import numpy as np
 from scipy.interpolate import RegularGridInterpolator
 
+try:
+    from ._linear import interpolate
+except ModuleNotFoundError as exc:
+    if exc.name != "numba":
+        raise
+    interpolate = None
+
 AXES = ("sza", "ozone_du", "pressure_pa", "aod550", "albedo", "tau550")
 DEFAULT_TABLE = Path(__file__).with_name("data") / "rt.npz"
 # Values below 89 degrees are interpolated; the tiny 89–90 tail is faded to zero.
@@ -107,17 +114,15 @@ class RadiationTable:
         channels = np.stack([self.values[..., :2].sum(axis=-1), self.values[..., 0],
                              self.values[..., 2:].sum(axis=-1), self.values[..., 2]], axis=-1)
         self.metadata["runtime_interpolation"] = "log total/direct flux; log ozone; log1p tau; multilinear"
-        self._interpolate = RegularGridInterpolator(
-            tuple(_coordinate(k, self.axes[k]) for k in AXES),
-            np.log(np.maximum(channels, 1e-20)), bounds_error=True)
+        axes = tuple(_coordinate(k, self.axes[k]) for k in AXES)
+        logs = np.log(np.maximum(channels, 1e-20))
+        self._interpolate = RegularGridInterpolator(axes, logs)
+        # At the cloud knots the last interpolation weight is exactly 0 or 1.
+        # Interpolate all shortwave pairs together, in the same corner order.
+        self._shortwave = RegularGridInterpolator(axes[:-1], np.ascontiguousarray(logs[..., :2]))
 
-    def at(self, sza, ozone_du, pressure_pa, aod550, albedo, tau550):
-        """Return [..., sw_direct, sw_diffuse, erythemal_direct, erythemal_diffuse].
-
-        No silent clipping of atmospheric inputs or extrapolation. Night output is
-        zero; daylight outside the scientific table bounds is rejected.
-        """
-        arrays = np.broadcast_arrays(sza, ozone_du, pressure_pa, aod550, albedo, tau550)
+    def _flux(self, interpolator, *inputs):
+        arrays = np.broadcast_arrays(*inputs)
         if any(not np.all(np.isfinite(a)) for a in arrays):
             raise ValueError("Nonfinite radiation input")
         if np.any((arrays[0] < 0) | (arrays[0] > 180)):
@@ -126,16 +131,39 @@ class RadiationTable:
             if np.any((a < self.axes[k][0]) | (a > self.axes[k][-1])):
                 raise ValueError(f"{k} outside RT table [{self.axes[k][0]}, {self.axes[k][-1]}]")
         z = arrays[0]
-        if np.all(z >= 90):
-            return np.zeros(z.shape+(4,))
+        shape = z.shape + interpolator.values.shape[len(inputs):]
+        daylight = (z < 90).ravel()
+        if not daylight.any():
+            return np.zeros(shape)
         query = np.column_stack([_coordinate(k, np.minimum(a, 89) if k == "sza" else a).ravel()
                                  for k, a in zip(AXES, arrays)])
-        c = np.exp(self._interpolate(query)).reshape(z.shape + (4,))
-        result = np.stack([c[..., 1], np.maximum(c[..., 0]-c[..., 1], 0),
-                           c[..., 3], np.maximum(c[..., 2]-c[..., 3], 0)], axis=-1)
-        result *= np.clip(np.cos(np.deg2rad(z))/np.cos(np.deg2rad(89)), 0, 1)[..., None]
-        result[z >= 90] = 0
+        # Skip entire dark samples, including mixed sunrise and sunset hours.
+        if not daylight.all():
+            query = query[daylight]
+        if interpolate is None:
+            flux = np.exp(interpolator(query))
+        else:
+            values = interpolator.values
+            channels = int(np.prod(values.shape[len(inputs):]))
+            flat = values.reshape(-1, channels)
+            flux = np.exp(interpolate(interpolator.grid, flat, query))
+        flux[..., 0::2] = np.maximum(flux[..., 0::2] - flux[..., 1::2], 0)
+        flux = flux.reshape(len(query), -1, 2)[..., ::-1].copy()
+        fade = np.clip(np.cos(np.deg2rad(z.ravel()[daylight]))/np.cos(np.deg2rad(89)), 0, 1)
+        flux *= fade[:, None, None]
+        if daylight.all():
+            return flux.reshape(shape)
+        result = np.zeros(shape)
+        result.reshape(z.size, -1)[daylight] = flux.reshape(len(query), -1)
         return result
+
+    def at(self, sza, ozone_du, pressure_pa, aod550, albedo, tau550):
+        """Return [..., sw_direct, sw_diffuse, erythemal_direct, erythemal_diffuse].
+
+        No silent clipping of atmospheric inputs or extrapolation. Night output is
+        zero; daylight outside the scientific table bounds is rejected.
+        """
+        return self._flux(self._interpolate, sza, ozone_du, pressure_pa, aod550, albedo, tau550)
 
     def cloud(self, sza, distance, ozone, pressure, aod, sw_albedo, sw_mean):
         """One effective cloud per interval/cell. sza is [sample,cell].
@@ -153,10 +181,9 @@ class RadiationTable:
         if np.any(np.all(sza >= 90, axis=0) & (sw_mean > 5)):
             raise ValueError("Substantial shortwave at night: check time/coordinates/radiation semantics")
         tau_axis = self.axes["tau550"]
-        curve = np.empty((len(tau_axis), len(sw_mean)))
-        for i, tau in enumerate(tau_axis):
-            f = self.at(sza, ozone, pressure, aod, sw_albedo, tau)
-            curve[i] = (f[..., :2].sum(axis=-1) * distance).mean(axis=0)
+        sw = self._flux(self._shortwave, sza, ozone, pressure, aod, sw_albedo).sum(axis=-1)
+        distance = np.broadcast_to(distance, sza.shape)
+        curve = (sw * distance[..., None]).mean(axis=0).T
         flags = np.zeros(len(sw_mean), dtype=np.uint16)
         flags[np.any((sza > 78) & (sza < 90), axis=0)] |= 64
         flags[np.any(np.diff(curve, axis=0) > 1e-5, axis=0)] |= 8
@@ -176,29 +203,29 @@ class RadiationTable:
         scale[low] = sw_mean[low]/minimum[low]
         # Flux interpolation is log-linear at a single SZA, but the interval
         # average is a sum of exponentials. Bisect the earliest bracketing branch.
-        for i in range(len(tau_axis)-1):
-            a, b = curve[i:i+2]
-            mask = np.isnan(result) & (sw_mean >= np.minimum(a, b)) & (sw_mean <= np.maximum(a, b))
-            if not np.any(mask):
-                continue
-            lo = np.full(mask.sum(), np.log1p(tau_axis[i]))
-            hi = np.full(mask.sum(), np.log1p(tau_axis[i+1]))
-            # Precompute sample-level component endpoints: no repeated 6-D LUT calls.
-            left = self.at(sza[:, mask], np.asarray(ozone)[mask], np.asarray(pressure)[mask],
-                           np.asarray(aod)[mask], np.asarray(sw_albedo)[mask], tau_axis[i])[..., :2]
-            right = self.at(sza[:, mask], np.asarray(ozone)[mask], np.asarray(pressure)[mask],
-                            np.asarray(aod)[mask], np.asarray(sw_albedo)[mask], tau_axis[i+1])[..., :2]
-            log_left = np.log(np.maximum(left.sum(axis=-1), 1e-20))
-            log_right = np.log(np.maximum(right.sum(axis=-1), 1e-20))
+        mask = np.isnan(result)
+        if mask.any():
+            a, b = curve[:-1, mask], curve[1:, mask]
+            target = sw_mean[mask]
+            brackets = (target >= np.minimum(a, b)) & (target <= np.maximum(a, b))
+            if not brackets.any(axis=0).all():
+                raise ValueError("No bracketed effective cloud solution")
+            i = brackets.argmax(axis=0)
+            j = np.flatnonzero(mask)
+            descending = curve[i, j] > curve[i+1, j]
+            knots = np.log1p(tau_axis)
+            low, high = knots[i], knots[i+1]
+            lo, hi = low, high
+            left = np.log(np.maximum(sw[:, j, i], 1e-20))
+            delta = np.log(np.maximum(sw[:, j, i+1], 1e-20)) - left
+            factor = distance[:, mask]
             for _ in range(24):
                 mid = (lo+hi)/2
-                fraction = (mid-np.log1p(tau_axis[i]))/(np.log1p(tau_axis[i+1])-np.log1p(tau_axis[i]))
-                sample = np.exp(log_left + fraction[None, :]*(log_right-log_left))
-                value = (sample * np.broadcast_to(distance, sza.shape)[:, mask]).mean(axis=0)
-                move_lo = (value > sw_mean[mask]) == (a[mask] > b[mask])
+                fraction = (mid-low)/(high-low)
+                sample = np.exp(left + fraction[None, :]*delta)
+                value = (sample * factor).mean(axis=0)
+                move_lo = (value > target) == descending
                 lo = np.where(move_lo, mid, lo)
                 hi = np.where(move_lo, hi, mid)
             result[mask] = np.expm1((lo+hi)/2)
-        if np.any(np.isnan(result)):
-            raise ValueError("No bracketed effective cloud solution")
         return result, scale, flags

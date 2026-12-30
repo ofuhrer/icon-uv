@@ -11,10 +11,10 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 
-from .radiation import RadiationTable
+from .radiation import RadiationTable, solar_geometry
 from .state import validate_members
 from .data import utc
-from .evaluation import evaluate_uv
+from .evaluation import evaluate_samples
 from .coverage import daylight_coverage, eligible_members, local_day_bounds, daylight_hours
 from .locations import (load_locations, plan_support, prepare_point,
                         PointLocation, RegionBand, support_requirements, REGION_QUANTILE)
@@ -68,59 +68,59 @@ def _daily_cells(grid, valid_date, table, chunk_size=256, *, clear_sky=False, en
     """Evaluate already validated state; callers may reuse it across dates."""
     ids = member_ids(grid)
     ensemble_metadata(ids or [], ensemble_quantile)
-    if ids is not None:
-        members = [_daily_cells(grid.sel(member=m, drop=True), valid_date, table, chunk_size,
-                               clear_sky=clear_sky, horizon_degrees=horizon_degrees,
-                               terrain_screened=terrain_screened) for m in ids]
-        values = np.stack([r['uvi'] for r in members])
-        hourly = np.stack([r['hourly_max_uvi'] for r in members])
-        peaks = np.stack([r['peak_start'] for r in members])
-        _, _, minimum = required_members(grid)
-        count = np.isfinite(values).sum(axis=0)
-        available = count >= minimum
-        peak_range = _peak_range(peaks, np.isfinite(values))
-        peak_range[~available] = np.datetime64('NaT')
-        return dict(uvi=np.where(available, quantile_available(values, ensemble_quantile, axis=0), np.nan),
-                    hourly_max_uvi=np.where(available, quantile_available(hourly, ensemble_quantile, axis=0), np.nan),
-                    available=available, member_count=count,
-                    quality_flag=np.bitwise_or.reduce([r['quality_flag'] for r in members], axis=0),
-                    peak_start=peak_range[:, 0], peak_start_range=peak_range,
-                    member_peak_start=peaks, member_uvi=values,
-                    member_quality_flag=np.stack([r['quality_flag'] for r in members]))
+    states = [grid.sel(member=m, drop=True) for m in ids] if ids is not None else [grid]
+    n = grid.sizes['cell']
+    members = [dict(uvi=np.full(n, np.nan), hourly_max_uvi=np.full(n, np.nan),
+                    peak_start=np.full(n, np.datetime64('NaT'), dtype='datetime64[ns]'),
+                    available=np.zeros(n, bool), quality_flag=np.zeros(n, np.uint16))
+               for _ in states]
     start, end = local_day_bounds(valid_date)
     bin_starts = np.arange(start, end, np.timedelta64(5, 'm'))
-    n = grid.sizes['cell']
-    result = {k: np.full(n, np.nan) for k in ('uvi', 'hourly_max_uvi')}
-    result['peak_start'] = np.full(n, np.datetime64('NaT'), dtype='datetime64[ns]')
-    result['available'] = np.zeros(n, dtype=bool)
-    result['quality_flag'] = np.zeros(n, dtype=np.uint16)
     for offset in range(0, n, chunk_size):
         sl = slice(offset, min(offset+chunk_size, n))
-        local = grid.isel(cell=sl)
-        coverage = daylight_coverage([local], valid_date)
-        complete = coverage.complete[0] == coverage.required
-        samples = np.zeros((len(bin_starts), local.sizes['cell']))
-        flags = np.zeros(local.sizes['cell'], dtype=np.uint16)
-        for h, (hour, i) in enumerate(zip(coverage.hours, coverage.rows)):
-            if i < 0:
-                continue
-            t = hour + np.arange(12)*np.timedelta64(5, 'm') + np.timedelta64(150, 's')
-            components, screened, valid, sample_flags = evaluate_uv(
-                local.isel(time=i), t, table, clear_sky=clear_sky, horizon_degrees=horizon_degrees)
+        local = [state.isel(cell=sl) for state in states]
+        coverage = daylight_coverage(local, valid_date)
+        present = coverage.rows >= 0
+        # Share geometry across members. The twelve samples within each hour
+        # still use that member's own saved cloud and atmospheric state.
+        times = bin_starts.reshape(-1, 12)[present].T + np.timedelta64(150, 's')
+        sun = solar_geometry(times[..., None], local[0].latitude.values, local[0].longitude.values)
+        for state, complete_hours, result in zip(local, coverage.complete, members):
+            selected = state.isel(time=coverage.rows[present])
+            components, screened, valid, flags = evaluate_samples(
+                selected, sun, table, clear_sky=clear_sky, horizon_degrees=horizon_degrees)
             values = screened if terrain_screened else 40*components.sum(axis=-1)
             values = np.where(valid[None, :], values, 0.)
             if not np.isfinite(values).all() or np.any(values < 0):
                 raise ValueError('Invalid reconstructed UVI')
-            samples[h*12:(h+1)*12] = values
-            flags |= sample_flags
-        windows = np.lib.stride_tricks.sliding_window_view(samples, 6, axis=0).mean(axis=-1)
-        peaks = windows.argmax(axis=0)
-        result['uvi'][sl] = np.where(complete, windows[peaks, np.arange(len(peaks))], np.nan)
-        result['hourly_max_uvi'][sl] = np.where(complete, samples.reshape(-1, 12, len(peaks)).mean(axis=1).max(axis=0), np.nan)
-        result['peak_start'][sl] = np.where(complete, bin_starts[peaks], np.datetime64('NaT'))
-        result['available'][sl] = complete
-        result['quality_flag'][sl] = flags
-    return result
+            samples = np.zeros((len(coverage.hours), 12, state.sizes['cell']))
+            samples[present] = values.swapaxes(0, 1)
+            complete = complete_hours == coverage.required
+            windows = np.lib.stride_tricks.sliding_window_view(
+                samples.reshape(len(bin_starts), -1), 6, axis=0).mean(axis=-1)
+            peaks = windows.argmax(axis=0)
+            result['uvi'][sl] = np.where(complete, windows[peaks, np.arange(len(peaks))], np.nan)
+            result['hourly_max_uvi'][sl] = np.where(complete, samples.mean(axis=1).max(axis=0), np.nan)
+            result['peak_start'][sl] = np.where(complete, bin_starts[peaks], np.datetime64('NaT'))
+            result['available'][sl] = complete
+            result['quality_flag'][sl] = np.bitwise_or.reduce(flags, axis=0)
+    if ids is None:
+        return members[0]
+    values = np.stack([r['uvi'] for r in members])
+    hourly = np.stack([r['hourly_max_uvi'] for r in members])
+    peaks = np.stack([r['peak_start'] for r in members])
+    _, _, minimum = required_members(grid)
+    count = np.isfinite(values).sum(axis=0)
+    available = count >= minimum
+    peak_range = _peak_range(peaks, np.isfinite(values))
+    peak_range[~available] = np.datetime64('NaT')
+    return dict(uvi=np.where(available, quantile_available(values, ensemble_quantile, axis=0), np.nan),
+                hourly_max_uvi=np.where(available, quantile_available(hourly, ensemble_quantile, axis=0), np.nan),
+                available=available, member_count=count,
+                quality_flag=np.bitwise_or.reduce([r['quality_flag'] for r in members], axis=0),
+                peak_start=peak_range[:, 0], peak_start_range=peak_range,
+                member_peak_start=peaks, member_uvi=values,
+                member_quality_flag=np.stack([r['quality_flag'] for r in members]))
 
 
 def _peak_range(peaks, valid):

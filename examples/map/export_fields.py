@@ -3,6 +3,7 @@
 import argparse
 import base64
 from datetime import timedelta
+from functools import partial
 import hashlib
 import json
 from pathlib import Path
@@ -74,7 +75,19 @@ def png_values(values):
     return 'data:image/png;base64,'+base64.b64encode(png).decode()
 
 
-def export_fields(grid, issued_at, input_sha256, *, width=360, ensemble_quantile=.5):
+def _tile_peaks(grid, *, dates, quantile):
+    """Reduce each native cell independently before sampling map pixels."""
+    layers = []
+    for date in dates:
+        for clear in (False, True):
+            result = daily_cells(grid, date, clear_sky=clear, ensemble_quantile=quantile)
+            layers.append(result['uvi'])
+            if 'member_count' in result:
+                layers.append(result['member_count'])
+    return np.stack(layers)
+
+
+def export_fields(grid, issued_at, input_sha256, *, width=360, ensemble_quantile=.5, executor=None):
     """Daily 30-minute peaks on model terrain, with and without cloud effects."""
     ids = member_ids(grid)
     expected, fraction, _ = required_members(grid)
@@ -88,17 +101,24 @@ def export_fields(grid, issued_at, input_sha256, *, width=360, ensemble_quantile
     indices, inside, geometry = raster_support(grid, width=width)
     # Only calculate cells that contribute to a raster pixel.
     cells, inverse = np.unique(indices, return_inverse=True)
-    local = grid.isel(cell=cells)
+    dates = [str(first+timedelta(days=d)) for d in range(4)]
+    calc = partial(_tile_peaks, dates=dates, quantile=ensemble_quantile)
+    if executor is None:
+        layers = iter(calc(grid.isel(cell=cells)))
+    else:
+        # Send only the saved atmospheric state needed to reconstruct daily UV.
+        from icon_uv.state import STATE_UNITS
+        state = grid[[*STATE_UNITS, 'quality_flag', 'time_bounds', 'latitude', 'longitude', 'altitude_m']]
+        tiles = (state.isel(cell=cells[i:i+1024]) for i in range(0, len(cells), 1024))
+        layers = iter(np.concatenate(list(executor.map(calc, tiles)), axis=1))
     days = []
-    for d in range(4):
-        date = str(first+timedelta(days=d))
+    for date in dates:
         day = {'valid_date': date}
         for mode in ('forecast', 'clear_sky'):
-            result = daily_cells(local, date, clear_sky=mode == 'clear_sky', ensemble_quantile=ensemble_quantile)
-            values = np.where(inside, result['uvi'][inverse], np.nan)
+            values = np.where(inside, next(layers)[inverse], np.nan)
             day[mode] = png_values(values.reshape(geometry['height'], geometry['width']))
             if ids is not None:
-                counts = np.where(inside, result['member_count'][inverse], np.nan)
+                counts = np.where(inside, next(layers)[inverse], np.nan)
                 day[mode+'_member_count'] = png_values(counts.reshape(geometry['height'], geometry['width']))
         days.append(day)
         print(f'UV map fields: {date}', flush=True)

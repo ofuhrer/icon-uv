@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 — 2026-12-30
+
+- Reuse shortwave interpolation weights across cloud optical depths and batch the inversion.
+- Share solar geometry across daily ensemble members and evaluate five-minute samples in batches.
+- Add optional compiled interpolation with the `fast` extra and parallel cell processing in the map example.
+
 ## 0.3.0 — 2026-09-07
 
 - Use one unversioned location catalog and one directly maintained `daily-uv` JSON schema.
