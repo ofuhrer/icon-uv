@@ -12,7 +12,13 @@ def evaluate_uv(state, times, table, *, clear_sky=False, horizon_degrees=None):
     state is one hour on one or more cells. Missing inputs remain NaN. Horizon
     screening is supported for a single explicitly adjusted point.
     """
-    z, az, distance = solar_geometry(times[:, None], state.latitude.values[None, :], state.longitude.values[None, :])
+    sun = solar_geometry(times[:, None], state.latitude.values[None, :], state.longitude.values[None, :])
+    return evaluate_samples(state, sun, table, clear_sky=clear_sky, horizon_degrees=horizon_degrees)
+
+
+def evaluate_samples(state, sun, table, *, clear_sky=False, horizon_degrees=None):
+    """Evaluate a sample axis followed by the state dimensions (optional time, cell)."""
+    z, az, distance = sun
     keys = ('ozone_du', 'pressure_pa', 'aod550', 'uv_albedo', 'effective_cloud_tau550', 'cloud_scale')
     valid = finite_state(state)
     components = np.full(z.shape+(2,), np.nan)

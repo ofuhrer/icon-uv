@@ -49,6 +49,12 @@ This creates **synthetic** ICON/CAMS inputs and writes hourly grid/point NetCDF
 and daily JSON through the real radiation table. After installation it needs no
 network or credentials. The output illustrates the formats, not a weather forecast.
 
+For large ensembles, add `--extra fast` to the sync command to install
+Numba. When available, it compiles the radiation table interpolation on
+first use. The standard path uses SciPy. Both use the same table, corner
+order and full-precision weights. The map example's `export_fields`
+accepts an optional executor to calculate independent groups of cells.
+
 ## Calculate UV fields
 
 Follow the [forecast workflow](https://ofuhrer.github.io/icon-uv/#calculate-uv-fields)

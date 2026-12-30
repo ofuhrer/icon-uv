@@ -249,6 +249,9 @@ def test_map_rasters_keep_coverage_and_reject_mismatched_reductions(monkeypatch)
                         dict(width=2,height=1,bounds=[[46,9],[47,10]])))
     monkeypatch.setattr(fields,'daily_cells',lambda *a,**kw:daily_cells(*a,table=AnalyticTable(),**kw))
     raster=fields.export_fields(ens,'2026-09-06T06:00:00Z','0'*64)
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(2) as pool:
+        assert fields.export_fields(ens,'2026-09-06T06:00:00Z','0'*64,executor=pool) == raster
     np.testing.assert_array_equal(decode(raster['days'][0]['forecast_member_count']),[[19,18]])
     values=decode(raster['days'][0]['forecast'])
     assert np.isfinite(values[0,0]) and np.isnan(values[0,1])

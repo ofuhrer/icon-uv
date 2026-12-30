@@ -42,3 +42,33 @@ def test_liquid_cloud_conversion_against_direct_solver(sza, reference_tau, short
     assert abs(flux[:2].sum()-shortwave) < .001
     assert abs(40*flux[2:].sum()-reference_uvi) < .15
     assert np.isfinite(tau[0]) and 0 <= tau[0] <= 150
+
+
+def test_batched_cloud_knots_match_individual_interpolations():
+    table = RadiationTable()
+    rng = np.random.default_rng(47)
+    z = rng.uniform(10, 110, (12, 37))
+    z[0, :4] = [0, 78, 89, 90]
+    drivers = [rng.uniform(axis[0], axis[-1], z.shape[1])
+               for axis in list(table.axes.values())[1:-1]]
+    expected = np.stack([table.at(z, *drivers, tau)[..., :2] for tau in table.axes['tau550']], axis=2)
+    np.testing.assert_array_equal(table._flux(table._shortwave, z, *drivers), expected)
+
+
+def test_compiled_flux_matches_scipy(monkeypatch):
+    from icon_uv import radiation
+    if radiation.interpolate is None:
+        pytest.skip('requires the fast extra')
+    table = RadiationTable()
+    rng = np.random.default_rng(18)
+    z = rng.uniform(0, 110, (12, 73))
+    drivers = [rng.uniform(axis[0], axis[-1], z.shape[1])
+               for axis in list(table.axes.values())[1:]]
+    drivers[-1][:8] = table.axes['tau550']
+    sw = table.at(z, *drivers)[..., :2].sum(axis=-1).mean(axis=0)
+    args = (z, 1., *drivers[:-1], sw)
+    flux, cloud = table.at(z, *drivers), table.cloud(*args)
+    monkeypatch.setattr(radiation, 'interpolate', None)
+    np.testing.assert_array_equal(flux, table.at(z, *drivers))
+    for actual, expected in zip(cloud, table.cloud(*args)):
+        np.testing.assert_array_equal(actual, expected)
