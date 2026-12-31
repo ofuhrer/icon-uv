@@ -52,7 +52,7 @@ network or credentials. The output illustrates the formats, not a weather foreca
 For large ensembles, add `--extra fast` to the sync command to install
 Numba. When available, it compiles the radiation table interpolation on
 first use. The standard path uses SciPy. Both use the same table, corner
-order and full-precision weights. The map example's `export_fields`
+order and full-precision weights. `icon_uv.map_fields.export_fields`
 accepts an optional executor to calculate independent groups of cells.
 
 ## Calculate UV fields

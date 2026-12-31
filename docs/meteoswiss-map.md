@@ -63,6 +63,19 @@ uv run --no-sync icon-uv run --icon work/icon.nc --cams work/cams.nc \
 
 ## Generate JSON and HTML
 
+For an in-memory grid, use the same functions as the map example. Supply
+the grid digest used for the daily product. Check the pair before publication.
+
+```python
+from icon_uv.map_fields import export_fields, validate_products
+
+fields = export_fields(grid, issued_at, daily["input_sha256"])
+validate_products(daily, fields)
+```
+
+The field product covers four Swiss calendar dates. It contains forecast and
+clear-sky PNG data URLs and, for ensembles, the corresponding member counts.
+
 Set issuance to the intended morning time on the ICON initialization date.
 Replays use their original issuance, which controls local dates and source-age checks.
 

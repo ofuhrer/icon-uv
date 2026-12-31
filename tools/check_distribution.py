@@ -14,6 +14,7 @@ SMOKE = """
 from pathlib import Path
 from importlib.metadata import version
 import icon_uv
+from icon_uv.map_fields import export_fields, validate_products
 from icon_uv.radiation import RadiationTable
 from icon_uv.schema import load_schema
 

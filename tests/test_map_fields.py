@@ -1,18 +1,13 @@
 """Scientific map rasters preserve category boundaries, missing data and support."""
 import base64
-import importlib.util
-from pathlib import Path
 import struct
 import zlib
 
 import numpy as np
 import pytest
 
+from icon_uv import map_fields as fields
 from test_daily import grid
-
-spec = importlib.util.spec_from_file_location('map_fields', Path(__file__).resolve().parents[1]/'examples/map/export_fields.py')
-fields = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(fields)
 
 
 def decode_rgba(uri):

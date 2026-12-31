@@ -14,9 +14,9 @@ Linux with Python 3.11 and 3.13; they do not need forecast-service credentials.
    ```sh
    uv sync --locked --extra cams
    uv run --no-sync pytest -q
-   uv build --out-dir work/release/0.3.1
-   uv run --no-sync python tools/check_distribution.py work/release/0.3.1 --tag v0.3.1
-   uv run --no-sync twine check --strict work/release/0.3.1/*
+   uv build --out-dir work/release/0.4.0
+   uv run --no-sync python tools/check_distribution.py work/release/0.4.0 --tag v0.4.0
+   uv run --no-sync twine check --strict work/release/0.4.0/*
    ```
 
 3. Commit and push the changes. Wait for **Tests and distributions** to pass for
@@ -56,7 +56,7 @@ does not reserve the name. See the official [first-project setup guide](https://
 After the GitHub release exists and the publisher is configured:
 
 ```sh
-gh workflow run publish.yml --ref v0.3.1
+gh workflow run publish.yml --ref v0.4.0
 ```
 
 **Publish to PyPI** is manual. It rejects branch refs and draft or missing
@@ -69,7 +69,7 @@ and generates provenance attestations by default.
 Once publication succeeds, users can install with:
 
 ```sh
-pip install 'icon-uv[cams]==0.3.1'
+pip install 'icon-uv[cams]==0.4.0'
 icon-uv --help
 ```
 

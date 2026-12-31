@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0 — 2026-12-31
+
+- Export native-terrain UV maps and check them against daily location forecasts with `icon_uv.map_fields`. The existing map scripts use the same package functions and retain their output formats.
+
 ## 0.3.1 — 2026-12-30
 
 - Reuse shortwave interpolation weights across cloud optical depths and batch the inversion.

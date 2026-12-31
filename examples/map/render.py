@@ -6,9 +6,10 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 from pathlib import Path
-from datetime import datetime
 
 import requests
+
+from icon_uv.map_fields import validate_products
 
 
 def script_json(value):
@@ -48,30 +49,6 @@ def basemap(cache):
     with ThreadPoolExecutor(max_workers=4) as pool:
         images = dict(pool.map(get, [(x, y) for x in range(x0, x1+1) for y in range(y0, y1+1)]))
     return dict(zoom=zoom, bounds=[[south, west], [north, east]], images=images)
-
-
-def validate_products(payload, fields=None):
-    """Reject mixed source products before publishing a map bundle."""
-    if payload.get('schema') != 'daily-uv' or not payload.get('entries'):
-        raise ValueError('Expected a nonempty daily UV product')
-    geometry = payload.get('uv_geometry')
-    if geometry not in ('ambient_horizontal', 'terrain_screened'):
-        raise ValueError('Expected explicit ambient_horizontal or terrain_screened UV geometry')
-    if fields is not None:
-        if fields.get('uv_geometry', 'ambient_horizontal') != geometry:
-            raise ValueError('Field/location UV geometry mismatch: terrain-screened locations cannot use ambient map fields; render locations only')
-        if fields.get('schema_version') != 'uv-map-fields-v1' or fields.get('encoding') != 'png-rg-uvi-times-100-alpha-valid':
-            raise ValueError('Unsupported map fields')
-        if fields.get('ensemble') != payload.get('ensemble'):
-            raise ValueError('Field/location ensemble definition mismatch')
-        for key in ('input_sha256', 'radiation_table_sha256', 'peak_definition'):
-            if fields.get(key) != payload.get(key):
-                raise ValueError(f'Field/location product mismatch: {key}')
-        instant = lambda value: datetime.fromisoformat(value.replace('Z', '+00:00'))
-        if instant(fields['issued_at']) != instant(payload['issued_at']):
-            raise ValueError('Field/location issuance mismatch')
-        if [d['valid_date'] for d in fields['days']] != sorted({r['valid_date'] for r in payload['entries']})[:4]:
-            raise ValueError('Field/location dates mismatch')
 
 
 def render(data_urls):

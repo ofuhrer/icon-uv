@@ -238,7 +238,8 @@ def test_fetch_minimum_fraction_is_configurable(icon_service):
 
 
 def test_map_rasters_keep_coverage_and_reject_mismatched_reductions(monkeypatch):
-    from test_map_fields import fields, decode
+    from icon_uv import map_fields as fields
+    from test_map_fields import decode
     from test_map_html import renderer
     parts=[grid(n=2) for _ in range(21)]
     for p in parts[19:]:
